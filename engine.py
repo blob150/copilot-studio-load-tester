@@ -30,7 +30,8 @@ class LoadEngine:
         else:
             self.client = D2EClient(config["host"], config["schema"],
                                     config.get("api_version", "2022-03-01-preview"),
-                                    timeout=timeout)
+                                    timeout=timeout,
+                                    channel=config.get("channel") or "dataverse-backed")
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._active = 0

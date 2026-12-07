@@ -57,13 +57,40 @@ class TurnResult:
                                        # outright with HTTP 200 + a canned refusal --
                                        # NOT a real conversation turn, flagged as a
                                        # failure here even though status==200)
+    access_denied: bool = False  # True if this identity isn't granted access/sharing
+                                  # to the agent at all. Confirmed (this session) to
+                                  # ALWAYS come back as HTTP 200 + ok-looking activities
+                                  # -- i.e. invisible as a load-test "error" unless
+                                  # specifically detected -- so flagged explicitly here
+                                  # rather than left to silently count as a success. Two
+                                  # detection paths, since not every endpoint emits both:
+                                  # (1) a structured "ClientTraceData"/"ErrorCode" trace
+                                  # activity (value.ErrorCode == "AccessToBotDenied"),
+                                  # confirmed present on the newer "App"/agenticruntime
+                                  # channel; (2) a text-match fallback on the canned
+                                  # "You don't have access to talk to this bot" message,
+                                  # which is what plain D2E/dataverse-backed responds
+                                  # with instead (no structured trace observed there).
+    error_code: str | None = None  # The structured ErrorCode value, when detection
+                                     # path (1) above is what fired (e.g.
+                                     # "AccessToBotDenied") -- None when only the text
+                                     # fallback matched, or no error at all.
 
 
 class D2EClient:
     def __init__(self, host: str, schema: str, api_version: str = API_VERSION,
-                 timeout: float = 120.0):
+                 timeout: float = 120.0, channel: str = "dataverse-backed"):
+        # `channel` is the path segment(s) between "copilotstudio/" and
+        # "/authenticated/bots/..." -- historically always the single literal
+        # "dataverse-backed", but a newer "App" channel inserts extra segments
+        # ("agenticruntime/3p/dataverse-backed"). Confirmed empirically (this
+        # session) that everything else about the endpoint -- auth (same
+        # Bearer token/scope), the Bot Framework SSE activity wire format, and
+        # how to extract conversation id/text -- is IDENTICAL regardless of
+        # channel; only this path segment and (see access_denied above) the
+        # error-signaling shape actually differ.
         self.base = (
-            f"https://{host}/copilotstudio/dataverse-backed/authenticated/bots/{schema}"
+            f"https://{host}/copilotstudio/{channel}/authenticated/bots/{schema}"
         )
         self.api_version = api_version
         self.timeout = timeout
@@ -110,9 +137,17 @@ class D2EClient:
             return [data]
         return activities
 
+    # Canned refusal text D2E/dataverse-backed sends when this identity has no
+    # access/sharing to the agent at all -- no structured error signal
+    # accompanies it on that channel (confirmed: only the newer "App"/
+    # agenticruntime channel emits the ClientTraceData/ErrorCode trace below),
+    # so this exact phrase is the only detection path available there.
+    _ACCESS_DENIED_TEXT = "you don't have access to talk to this bot"
+
     @staticmethod
-    def _extract(activities: list[dict]) -> tuple[str | None, list[str], str | None]:
+    def _extract(activities: list[dict]) -> tuple[str | None, list[str], str | None, bool, str | None]:
         conv_id, texts, err = None, [], None
+        access_denied, error_code = False, None
         for a in activities:
             conv = a.get("conversation") or {}
             if conv.get("id"):
@@ -121,9 +156,25 @@ class D2EClient:
                 # bot turns: role 'bot' or simply not the user; capture all text
                 if (a.get("from") or {}).get("role") != "user":
                     texts.append(a["text"])
+                    if D2EClient._ACCESS_DENIED_TEXT in a["text"].lower():
+                        access_denied = True
             if a.get("type") == "error" or a.get("code") or a.get("error"):
                 err = json.dumps(a)[:500]
-        return conv_id, texts, err
+            # Structured, machine-readable signal confirmed on the "App"/
+            # agenticruntime channel: a trace activity carrying an ErrorCode
+            # (e.g. "AccessToBotDenied") -- preferred over the text match
+            # above when present, since it's immune to wording/localization
+            # changes. Still HTTP 200 and otherwise activity-shaped like a
+            # normal successful turn, which is exactly why it needs explicit
+            # detection rather than being left to fall through as "ok".
+            if a.get("type") == "trace" and a.get("name") == "ClientTraceData" \
+                    and (a.get("valueType") or "").lower() == "errorcode":
+                code = (a.get("value") or {}).get("ErrorCode")
+                if code:
+                    error_code = code
+                    if code == "AccessToBotDenied":
+                        access_denied = True
+        return conv_id, texts, err, access_denied, error_code
 
     @staticmethod
     def _find_embedded_errors(obj, path: str = "", _depth: int = 0) -> list[dict]:
@@ -223,7 +274,7 @@ class D2EClient:
             return TurnResult(False, r.status_code, latency, None,
                               error=f"HTTP {r.status_code}", raw=raw)
         acts = self._parse_activities(raw, r.headers.get("Content-Type", ""))
-        conv_id, texts, err = self._extract(acts)
+        conv_id, texts, err, access_denied, error_code = self._extract(acts)
         tool_calls, tools, knowledge, tool_errors = self._extract_tools(acts)
         # Some throttle/quota failures come back as 200 + an error activity.
         soft_throttle = bool(err and ("quota" in err.lower() or "throttl" in err.lower()
@@ -235,16 +286,24 @@ class D2EClient:
         harness_unsupported = any(
             "doesn't support agents built with the" in t and "harness" in t
             for t in texts)
-        ok = err is None and not harness_unsupported
+        # access_denied is the OTHER silent-200 failure mode confirmed this
+        # session: this identity has no access/sharing to the agent at all.
+        # Also must not be left to count as a success.
+        ok = err is None and not harness_unsupported and not access_denied
         if harness_unsupported and err is None:
             err = "Harness rejected this endpoint: " + texts[0] if texts else \
                 "Harness rejected this endpoint (unsupported)."
+        elif access_denied and err is None:
+            err = "Access denied: this identity has no access/sharing to this agent" + \
+                (f" (ErrorCode={error_code})" if error_code else "") + \
+                (" -- " + texts[0] if texts else "")
         return TurnResult(ok=ok, status=r.status_code, latency_ms=latency,
                           conversation_id=conv_id, bot_texts=texts,
                           throttled=soft_throttle, error=err, raw=raw,
                           tool_calls=tool_calls, tools=tools, knowledge_hits=knowledge,
                           tool_error=bool(tool_errors), tool_errors=tool_errors,
-                          harness_unsupported=harness_unsupported)
+                          harness_unsupported=harness_unsupported,
+                          access_denied=access_denied, error_code=error_code)
 
     # ---- public API -------------------------------------------------------
     def start_conversation(self, token: str) -> TurnResult:

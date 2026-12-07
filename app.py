@@ -92,7 +92,19 @@ _state = {
 _lock = threading.Lock()
 
 URL_RE = re.compile(
-    r"https://(?P<host>[^/]+)/copilotstudio/[^/]+/authenticated/bots/"
+    # The middle segment between "copilotstudio/" and "/authenticated/bots/"
+    # used to always be exactly "dataverse-backed" (one path segment), but a
+    # newer "App"/agenticruntime channel inserts EXTRA segments there --
+    # e.g. ".../copilotstudio/agenticruntime/3p/dataverse-backed/authenticated/
+    # bots/...". [^/]+ (single segment, no slashes) silently failed to match
+    # that shape at all (confirmed empirically: parse_endpoint() returned {}
+    # for a real agenticruntime URL), so host/schema never auto-filled when a
+    # user pasted one of these newer endpoint URLs. Captured as its own
+    # "channel" group (not just discarded) because D2EClient needs the EXACT
+    # segment to rebuild the right base URL -- hardcoding "dataverse-backed"
+    # would silently send agenticruntime requests to the wrong (plain D2E)
+    # path instead.
+    r"https://(?P<host>[^/]+)/copilotstudio/(?P<channel>[^?]+?)/authenticated/bots/"
     r"(?P<schema>[^/]+)/conversations\?api-version=(?P<ver>[\w\-]+)")
 
 A2A_URL_RE = re.compile(
@@ -105,7 +117,7 @@ def parse_endpoint(url: str) -> dict:
     if not m:
         return {}
     return {"host": m.group("host"), "schema": m.group("schema"),
-            "api_version": m.group("ver")}
+            "api_version": m.group("ver"), "channel": m.group("channel")}
 
 
 _D2E_HOST_ENV_RE = re.compile(
@@ -407,7 +419,17 @@ def _normalize_cfg_endpoint(cfg: dict) -> tuple[dict, tuple | None]:
             return cfg, ({"error": "client_secret is required for auth_mode "
                                     "a2a_confidential."}, 400)
     else:
-        if cfg.get("url") and (not cfg.get("host") or not cfg.get("schema")):
+        # Re-derive from the pasted URL whenever one is present, not only
+        # when host/schema are missing -- the UI's client-side parseUrl()
+        # always auto-fills host/schema the moment a URL is pasted, so by
+        # the time a run actually starts they're virtually NEVER blank. That
+        # meant "channel" (see URL_RE/parse_endpoint -- the path segment(s)
+        # between "copilotstudio/" and "/authenticated/bots/", needed to
+        # reach the newer "App"/agenticruntime endpoint shape correctly)
+        # would never actually get derived server-side: this branch simply
+        # never ran. The inner loop still only fills keys cfg DOESN'T already
+        # have, so this can't clobber a host/schema the user set directly.
+        if cfg.get("url"):
             parsed = parse_endpoint(cfg["url"])
             for k, v in parsed.items():
                 if not cfg.get(k):

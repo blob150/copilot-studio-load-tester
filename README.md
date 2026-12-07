@@ -72,6 +72,20 @@ https://{env}.{region}.environment.api.powerplatform.com
 caller authenticates as a real user (delegated auth), starts a conversation, and
 exchanges activities with the agent over Server-Sent Events.
 
+**A newer "App"/agenticruntime channel** (confirmed working, this session) reaches
+GHCP-harness agents at a different path -- the middle segment is
+`agenticruntime/3p/dataverse-backed` instead of just `dataverse-backed` --
+e.g. `.../copilotstudio/agenticruntime/3p/dataverse-backed/authenticated/bots/{schema}/
+conversations?api-version=...`. Everything else (host, schema, auth/scope, the
+Bot Framework SSE activity wire format) is identical; just paste the full URL
+and it's auto-detected (the parser matches any number of path segments there,
+not just the literal "dataverse-backed"). One real behavioral difference: an
+account with no access to the agent gets a structured, machine-readable
+`ClientTraceData`/`ErrorCode: AccessToBotDenied` trace activity on this
+channel, vs. only a canned text message on plain D2E -- this tool detects
+both (see `access_denied`/`error_code` on `TurnResult`) and correctly flags
+either as a real failure instead of a silent 200-OK success.
+
 This tool drives that endpoint with many concurrent simulated sessions, models
 realistic multi-turn conversations with think-time between turns, and records
 every request's outcome (status, latency, throttling, tool/knowledge-source
@@ -451,13 +465,19 @@ for that identity will come back with an empty response, HTTP 200, `ok=true`
 — i.e. invisible as a load-test "error" as well; check Run History's Session
 Explorer transcripts if a run has suspiciously many short/blank answers.
 
-**Also not auto-detected by preflight today:** an identity that is signed in
-fine but was never granted access/sharing to the target agent at all gets a
+**Now auto-detected (fixed this session):** an identity that is signed in fine
+but was never granted access/sharing to the target agent at all used to get a
 real Copilot-Studio response of *"You don't have access to talk to this bot,
-contact the owner."* — again HTTP 200/`ok=true`, so it won't show up as a
-preflight or run-time error either. If a run's transcripts show this message,
-fix it by sharing the agent with that account in Copilot Studio, not by
-re-running preflight.
+contact the owner."* while still counting as a silent HTTP 200/`ok=true`
+success -- invisible to both preflight and the live run. `d2e_client.py` now
+explicitly detects this (`TurnResult.access_denied`/`error_code`) via a
+structured `ClientTraceData`/`ErrorCode: AccessToBotDenied` trace activity
+where the channel provides one (confirmed on the "App"/agenticruntime
+channel), falling back to matching the canned text on channels that don't.
+Detected turns now correctly count as a real failure instead of a silent
+success. The fix itself is just detection, not resolution -- you still fix
+the underlying problem by sharing the agent with that account in Copilot
+Studio, not by re-running preflight.
 
 ---
 

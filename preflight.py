@@ -104,7 +104,8 @@ def _submit_allow(client: D2EClient, token: str, conversation_id: str, consent: 
 def resolve_connector_consents(host: str, schema: str, token: str,
                                 prompts: list[str], api_version: str = "2022-03-01-preview",
                                 max_rounds: int = MAX_CONSENT_ROUNDS_PER_PROMPT,
-                                known_connectors: set[str] | None = None) -> dict:
+                                known_connectors: set[str] | None = None,
+                                channel: str = "dataverse-backed") -> dict:
     """Walk configured prompts (each in its own disposable conversation),
     auto-granting consent for any connector that challenges this identity for
     the first time. Returns:
@@ -128,12 +129,17 @@ def resolve_connector_consents(host: str, schema: str, token: str,
     script set. When None (discovery unavailable/skipped), behaves exactly as
     before: walks every prompt, no early exit -- the original, safe fallback.
 
+    channel (optional): the D2E path segment(s) this agent is actually
+    reachable on -- see D2EClient's own docstring. Defaults to the original,
+    universal "dataverse-backed" so existing callers/saved configs that
+    predate the newer "App"/agenticruntime channel are unaffected.
+
     Safe to call even when everything is already consented: prompts that
     never show a card just answer normally on the first turn and cost one
     extra disposable conversation each, which is the price of certainty
     before a real run.
     """
-    client = D2EClient(host, schema, api_version)
+    client = D2EClient(host, schema, api_version, channel=channel)
     consented: set[str] = set()
     attempts = 0
     errors: list[str] = []
@@ -317,7 +323,8 @@ def run_preflight(cfg: dict, pool_manager=None, single_provider=None) -> dict:
             try:
                 consent_report = resolve_connector_consents(
                     cfg["host"], schema, token, prompts,
-                    known_connectors=still_needed)
+                    known_connectors=still_needed,
+                    channel=cfg.get("channel") or "dataverse-backed")
             except Exception as e:
                 entry["errors"].append(f"Connector-consent check failed: {e}")
                 return entry
@@ -403,7 +410,8 @@ def run_preflight(cfg: dict, pool_manager=None, single_provider=None) -> dict:
             return out
         if protocol != "a2a" and prompts and cfg.get("host") and cfg.get("schema"):
             consent_report = resolve_connector_consents(
-                cfg["host"], cfg["schema"], token, prompts, known_connectors=known_connectors)
+                cfg["host"], cfg["schema"], token, prompts, known_connectors=known_connectors,
+                channel=cfg.get("channel") or "dataverse-backed")
             entry["connectors_consented"] = consent_report["connectors_consented"]
             entry["consent_attempts"] = consent_report["consent_attempts"]
             entry["errors"].extend(consent_report["errors"])
