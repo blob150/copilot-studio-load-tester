@@ -40,20 +40,26 @@ same invocation surfaces:
 
 | | Standard harness | GitHub Copilot harness |
 |---|---|---|
-| D2E endpoint (`/copilotstudio/dataverse-backed/.../conversations`) | ✅ Works | ❌ **Hard rejection** — HTTP 200 + canned message *"This action doesn't support agents built with the GitHub Copilot harness"*, then `turn.complete`. No real conversation happens. |
+| D2E endpoint, plain channel (`/copilotstudio/dataverse-backed/.../conversations`) | ✅ Works | ❌ **Hard rejection** — HTTP 200 + canned message *"This action doesn't support agents built with the GitHub Copilot harness"*, then `turn.complete`. No real conversation happens. |
+| D2E endpoint, **newer "App"/agenticruntime channel** (`/copilotstudio/agenticruntime/3p/dataverse-backed/.../conversations`) | N/A (not needed — plain channel already works) | ✅ **Confirmed working end-to-end** — same host/schema/auth as plain D2E, just a different path segment; this tool auto-detects it from the pasted URL and reaches real GHCP-harness agents through it (verified with a live load test run, 100% success). Not every GHCP-harness agent is reachable this way yet — appears to be a per-agent/per-environment rollout, same as A2A below. |
 | Direct Line / Power Automate "Microsoft Copilot Studio" connector | ✅ Works | ❌ Also rejected (Microsoft-acknowledged, unresolved as of this writing — see `microsoft/Agents-for-net#1015`) |
 | A2A client channel (`copilotstudio-a2a`, preview) | N/A | ✅ **Confirmed working end-to-end** — this tool has real 100%-success load test runs against GHCP-harness agents via A2A. Still a staged rollout per-environment: some environments return a bare `404 ResourceNotFound` (A2A not yet provisioned there) instead of a real response — the Agent Card discovery call below tells you which bucket a given environment is in. |
 | MCP client channel (`copilotstudio-mcp`, preview) | N/A | ⚠️ Auth works (`mcp_confidential` auth mode); not wired up as a first-class load-test engine protocol in this tool (no `MCPClient`/engine mode exists, unlike A2A) — exploratory only. |
 
 **This tool auto-detects the D2E rejection** (`harness_unsupported` on each turn,
 surfaced as a `harness_guess` per run and a red warning banner mid-test) so you never
-mistake a 100%-rejected run for a successful one. For GHCP-harness agents, **A2A is
-the real, confirmed-working, first-class way to generate load against them** — set
-`protocol: "a2a"` and it runs through the exact same engine/Run History pipeline as
-D2E (see below). The Copilot Studio "workflow" Agent node (driven from inside Studio
-itself) remains a fallback only for environments where A2A genuinely isn't
-provisioned yet (confirm via the Agent Card discovery call below) — not the only
-option, as earlier notes here implied.
+mistake a 100%-rejected run for a successful one. For GHCP-harness agents, there are
+now **two independent confirmed-working paths**: the newer "App"/agenticruntime D2E
+channel (paste that URL shape and it's auto-detected — still modeled internally as
+D2E, see [How it works](#how-it-works) below, not a separate Protocol dropdown
+option) and A2A (set `protocol: "a2a"`), both running through the exact same
+engine/Run History pipeline as plain D2E. Which one actually works for a given
+agent/environment seems to depend on what's been provisioned there — try the App
+channel URL first if you have it; fall back to A2A otherwise. The Copilot Studio
+"workflow" Agent node (driven from inside Studio itself) remains a fallback only for
+environments where neither is provisioned yet (confirm A2A availability via the
+Agent Card discovery call below) — not the only option, as earlier notes here
+implied.
 
 ---
 
