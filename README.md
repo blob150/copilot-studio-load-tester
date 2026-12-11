@@ -242,6 +242,31 @@ via `sys.frozen`, see `paths.py`), vs. next to the source files when run directl
 with `python app.py` — reinstalling/upgrading the packaged app never touches that
 data.
 
+### Updating an existing packaged install
+
+The installer is also the update mechanism — there's no separate "patch" or
+auto-update step. To move an existing install to a newer version:
+
+1. Download the latest `CopilotStudioLoadTester-Installer.zip` from
+   [Releases](../../releases) and extract it anywhere.
+2. Re-run `Install.bat`. It's safe to just reinstall over an existing install:
+   `install.ps1` always closes any running instance first, then overwrites the
+   app files in `%LOCALAPPDATA%\Programs\CopilotStudioLoadTester\` with the new
+   version — it never touches `%LOCALAPPDATA%\CopilotStudioLoadTester\`, the
+   separate folder holding saved connections, the token cache, and run history
+   (see above). No uninstall step needed; nothing has to be deleted first.
+3. Relaunch. Saved presets, Auth Profiles, and Run History are all still there,
+   now running the new code.
+
+**Important for anyone maintaining a fork/internal copy of this repo:** the
+packaged exe in `installer/app/` (and therefore whatever's attached to a GitHub
+Release) is a point-in-time build — committing a source code change does
+**NOT** automatically update it. After any change to `app.py`, `templates/`, or
+any of the modules it imports, rebuild (step 1 under Option A above), re-zip
+`installer/`, and re-publish/replace the Release asset — otherwise anyone
+re-downloading "the latest installer" silently keeps running old code with none
+of the recent fixes, even though the repo's source looks current.
+
 **Option B — run from source (for development):**
 
 ```powershell
