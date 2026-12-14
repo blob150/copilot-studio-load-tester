@@ -241,8 +241,9 @@ def run_preflight(cfg: dict, pool_manager=None, single_provider=None) -> dict:
     falls back to the original full-walk behavior unchanged.
 
     Returns {"protocol", "agent_connectors": {"status", "connectors", "note"},
-    "accounts": [{"username", "token_status", "connectors_consented",
-    "consent_attempts", "errors"}], "overall_ready": bool, "note"}.
+    "agent_model": {"status", "model_name_hint", "note"}, "accounts":
+    [{"username", "token_status", "connectors_consented", "consent_attempts",
+    "errors"}], "overall_ready": bool, "note"}.
     """
     protocol = (cfg.get("protocol") or "d2e").lower()
     # Scripted sessions mode has no single "prompts" list -- flatten every
@@ -254,8 +255,8 @@ def run_preflight(cfg: dict, pool_manager=None, single_provider=None) -> dict:
         prompts = [p for script in (cfg.get("scripts") or []) for p in (script or [])]
     else:
         prompts = cfg.get("prompts") or []
-    out = {"protocol": protocol, "agent_connectors": None, "accounts": [],
-           "overall_ready": True, "note": ""}
+    out = {"protocol": protocol, "agent_connectors": None, "agent_model": None,
+           "accounts": [], "overall_ready": True, "note": ""}
 
     if protocol == "a2a":
         out["note"] = (
@@ -276,6 +277,17 @@ def run_preflight(cfg: dict, pool_manager=None, single_provider=None) -> dict:
         out["agent_connectors"] = discovery
         if discovery["status"] == "ok" and discovery["connectors"]:
             known_connectors = {c["logical_name"] for c in discovery["connectors"]}
+
+    # Model discovery is informational only -- unlike connector discovery, it
+    # doesn't change any check behavior, so it runs for every protocol (not
+    # gated on protocol != "a2a") as long as we have enough to query Dataverse
+    # with. This is the earliest practical point to snapshot "what model is
+    # this agent currently configured to use" before a run starts -- see
+    # connector_discovery.discover_agent_model's docstring for why this is a
+    # config-time snapshot, not a verified per-session fact.
+    if cfg.get("org_url") and cfg.get("schema"):
+        out["agent_model"] = connector_discovery.discover_agent_model(
+            cfg["org_url"], cfg.get("tenant_id", ""), cfg.get("client_id", ""), cfg["schema"])
 
     def _check_one_account(acct: dict) -> dict:
         """Runs in a worker thread -- token liveness + (if applicable) the

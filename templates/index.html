@@ -294,7 +294,7 @@
     </div>
     <div class="runctl">
       <span class="tag" id="runTimer" style="display:none;font-variant-numeric:tabular-nums"></span>
-      <button class="btn ghost2" id="preflightBtn" style="width:auto;margin:0">Preflight Check</button>
+      <button class="btn ghost2" id="preflightBtn" style="width:auto;margin:0">Preflight &amp; Model Check</button>
       <button class="btn" id="startBtn" style="width:auto;margin:0">Start Test</button>
       <button class="btn stop" id="stopBtn" style="width:auto;margin:0;display:none">Stop Test</button>
     </div>
@@ -302,7 +302,7 @@
 
   <div class="panel mt" id="preflightPanel" style="display:none;margin:0 26px 16px">
     <h2 style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-      <span>Preflight Check <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400" id="preflightSubtitle"></span></span>
+      <span>Preflight &amp; Model Check <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400" id="preflightSubtitle"></span></span>
       <button type="button" class="icon-btn" id="preflightCollapseBtn" title="Collapse/expand" style="font-size:12px">▾ Collapse</button>
     </h2>
     <div id="preflightBody"></div>
@@ -1473,7 +1473,8 @@ function cfg(){
     prompt_order:$('prompt_order').value,
     conversation_mode:$('conversation_mode').value,
     scripts:currentScripts,
-    stop_on_throttle:$('stop_on_throttle').checked, label:$('label').value
+    stop_on_throttle:$('stop_on_throttle').checked, label:$('label').value,
+    model_hint:lastDiscoveredModelHint || ''
   };
 }
 
@@ -1827,6 +1828,10 @@ $('applyPromptSetBtn').onclick = () => {
 // the left column); it just shows a one-line summary + an "Edit scripts…"
 // button that opens the modal below, which IS the editing surface.
 let currentScripts = [];
+// Set only after a successful Preflight & Model Check returns a model hint;
+// stays empty otherwise so cfg() never claims a model snapshot that wasn't
+// actually taken (Preflight is optional -- see connector_discovery.py).
+let lastDiscoveredModelHint = '';
 
 function renderScriptsSummary(){
   const el = $('scriptsSummary');
@@ -2150,6 +2155,7 @@ function renderPreflightResult(d){
   if(d.error){
     $('preflightSubtitle').innerHTML = '';
     $('preflightBody').innerHTML = `<div class="insight-callout">✗ ${esc(d.error)}</div>`;
+    lastDiscoveredModelHint = '';
     return;
   }
   const ready = d.overall_ready;
@@ -2161,6 +2167,7 @@ function renderPreflightResult(d){
   // "<botSchema>.<connectorType>.<guid>" strings -- not something to show
   // raw in the UI) built from the one-time agent connector discovery.
   const ac = d.agent_connectors;
+  const am = d.agent_model;
   const nameByLogical = {};
   if(ac && ac.connectors) ac.connectors.forEach(c => { nameByLogical[c.logical_name] = c.display_name; });
   const friendly = (logical) => nameByLogical[logical] || logical.split('.').slice(1, -1).join('.') || logical;
@@ -2203,8 +2210,27 @@ function renderPreflightResult(d){
     connectorBanner = `<p class="muted" style="font-size:12px;margin:0 0 8px">ℹ️ Connector auto-discovery: ${esc(ac.note)}</p>`;
   }
 
+  // Agent model discovery banner -- a point-in-time snapshot of the model
+  // this agent is currently configured to use (from the gpt.default
+  // botcomponent in Dataverse). Captured into lastDiscoveredModelHint so
+  // cfg() can stash it into the run's config for Run History to show --
+  // only set on a successful lookup, so a failed/unavailable lookup never
+  // silently carries over a stale hint from a previous agent.
+  let modelBanner = '';
+  if(am && am.status === 'ok' && am.model_name_hint){
+    lastDiscoveredModelHint = am.model_name_hint;
+    modelBanner = `<p class="muted" style="font-size:12px;margin:0 0 8px">
+      🧠 This agent is currently configured to use model: <b>${esc(am.model_name_hint)}</b>
+      (snapshot at preflight time, from Dataverse agent config).</p>`;
+  } else {
+    lastDiscoveredModelHint = '';
+    if(am && am.note){
+      modelBanner = `<p class="muted" style="font-size:12px;margin:0 0 8px">ℹ️ Model auto-discovery: ${esc(am.note)}</p>`;
+    }
+  }
+
   const note = d.note ? `<p class="muted mt" style="font-size:12px">${esc(d.note)}</p>` : '';
-  $('preflightBody').innerHTML = connectorBanner + table + note;
+  $('preflightBody').innerHTML = connectorBanner + modelBanner + table + note;
 }
 
 function fmtDuration(secs){
@@ -2648,6 +2674,9 @@ function renderHistDetail(){
   const peakConc = sm.peak_active_sessions ?? '—';
   let duration = '—';
   if(r.created!=null && r.ended!=null) duration = fmtDuration(r.ended - r.created);
+  const modelTag = cfg.model_hint
+    ? ` · <span class="tag" title="Model snapshot taken at Preflight & Model Check time">🧠 ${esc(cfg.model_hint)}</span>`
+    : '';
 
   panel.innerHTML = `
     <div class="dh-top">
@@ -2655,7 +2684,7 @@ function renderHistDetail(){
         <div class="dh-title">${esc(r.label)||'(untitled run)'} <span class="badge ${statusCls}">${esc(status)}</span></div>
         <div class="dh-sub">${esc(r.schema)||'—'} · ${esc(mode)} ·
           <span class="${h.cls}" title="${esc(h.title)}">${esc(h.text)}</span> ·
-          ${esc(r.created_iso)} · ${duration}</div>
+          ${esc(r.created_iso)} · ${duration}${modelTag}</div>
       </div>
       <div class="btnrow">
         <button class="btn ghost2" onclick="refreshCredits('${r.id}', this)">Refresh credits</button>
