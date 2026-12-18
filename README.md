@@ -582,14 +582,30 @@ in the app proactively tells them — the Setup Wizard's prereq check will show
    This opens a browser sign-in prompt once; after that, `az` caches the session
    and every subsequent `az`-backed feature in this tool (App Insights enrichment)
    just works without asking again, until that cached session expires.
-3. In the app: **Settings → Application Insights** → paste the resource's Azure
+3. Make sure your signed-in account actually has **read access to the resource's
+   Log Analytics workspace** — being signed into the right tenant via `az login`
+   is not enough by itself; RBAC on the resource is separate and per-individual
+   (there is no app-registration permission that covers this). Ask the resource
+   owner (whoever manages the Application Insights resource/subscription) to grant
+   you one of these roles, scoped to either the Application Insights resource
+   itself or its underlying Log Analytics workspace:
+   - **Log Analytics Reader** (narrowest — read-only query access), or
+   - **Monitoring Reader** (broader, covers this plus other monitoring data)
+
+   They grant it via Azure Portal → the resource (or its linked workspace) →
+   **Access control (IAM)** → **Add role assignment** → pick the role → add your
+   account. No admin consent / Entra app permission step is involved — it's a
+   plain Azure RBAC role assignment, same as granting access to any other Azure
+   resource.
+4. In the app: **Settings → Application Insights** → paste the resource's Azure
    Portal URL (its "Logs" blade URL, or any URL containing
    `.../resourceGroups/<rg>/providers/microsoft.insights/components/<name>`) →
    **Connect**. This immediately validates against the real resource and reports
    either "✓ connected" or a specific, actionable error (e.g. "Make sure you're
-   logged in (`az login`)...") — don't wait until a real run to find out whether
-   this is working.
-4. Per run, afterward: **Run History → Check App Insights** reuses the saved
+   logged in (`az login`)..." for an auth problem, or an access-denied message if
+   you're logged in correctly but still lack the RBAC role from step 3) — don't
+   wait until a real run to find out whether this is working.
+5. Per run, afterward: **Run History → Check App Insights** reuses the saved
    connection automatically — no need to reconnect per run.
 
 **Notes / limitations:**
@@ -603,7 +619,8 @@ in the app proactively tells them — the Setup Wizard's prereq check will show
   supported by this query path and will report a clear error saying so.
 - If the signed-in `az` account doesn't have read access to the resource's
   Log Analytics workspace (e.g. wrong tenant, insufficient RBAC), both the Connect
-  step and the per-run check report that explicitly rather than failing silently.
+  step and the per-run check report that explicitly rather than failing silently —
+  see step 3 above (**Log Analytics Reader** / **Monitoring Reader**) for the fix.
 
 ## Known limitations / things to verify per-tenant
 
