@@ -150,6 +150,15 @@ later — but the engine itself stays here.
     - Microsoft Copilot Studio Agent MCP and A2A channels
       (`6f46e6ed-07bf-4616-80f0-47546850f654`) → `MCS.InvokeAsA2A` and/or
       `MCS.InvokeAsMCP` (for the A2A/MCP protocols)
+    - **Dynamics CRM** (`00000007-0000-0000-c000-000000000000`) →
+      `user_impersonation` — needed for the optional Dataverse-backed features
+      (connector/model auto-discovery in Preflight, historical transcript
+      enrichment). Easy to miss since it's not part of the D2E/A2A conversation
+      flow itself, but without it those features fail with an AADSTS65001
+      "has not consented to use the application... for this resource" error
+      the very first time anyone tries them, even though sign-in/consent for
+      the other two scopes above works fine — Dataverse is a completely
+      separate resource that needs its own, separate consent grant.
   - **One registration covers all three protocols.** You don't need separate
     app registrations per protocol — add whichever scopes you plan to use to
     the same registration, and set `"protocol"` in your config
@@ -159,8 +168,10 @@ later — but the engine itself stays here.
     scope was admin-consented up front).
 - (Optional, for credit/billing queries) [Power Platform CLI (`pac`)](https://aka.ms/PowerPlatformCLI)
   installed and authenticated to the target tenant (`pac auth create --tenant <tenantId>`).
-- (Optional, for historical tool/connector enrichment) Dataverse access to the
-  agent's environment (uses the same cached token).
+- (Optional, for historical tool/connector enrichment and the model-hint
+  snapshot in Preflight) Dataverse access to the agent's environment — requires
+  the `Dynamics CRM` → `user_impersonation` permission above to be admin-consented,
+  uses the same cached token otherwise.
 
 ### Creating the app registration (one-time, per tenant)
 
@@ -175,10 +186,18 @@ az login --tenant <yourTenantId> --use-device-code
 # multi-tenant resource apps -- same app IDs in every tenant)
 $ppapi  = "8578e004-a5c6-46e7-913e-12f58912df43"
 $a2amcp = "6f46e6ed-07bf-4616-80f0-47546850f654"
+# Dynamics CRM (Dataverse) -- also a fixed, same-in-every-tenant resource app
+# ID. Needed for the optional Dataverse-backed features (connector/model
+# discovery, transcript enrichment) -- NOT part of the actual D2E/A2A
+# conversation flow, so easy to forget; omitting it causes those features to
+# fail with an AADSTS65001 consent error the first time anyone uses them,
+# even once D2E/A2A sign-in itself is working fine.
+$dataverse = "00000007-0000-0000-c000-000000000000"
 
 $d2eScope = (az ad sp show --id $ppapi  --query "oauth2PermissionScopes[?value=='CopilotStudio.Copilots.Invoke'].id" -o tsv)
 $a2aScope = (az ad sp show --id $a2amcp --query "oauth2PermissionScopes[?value=='MCS.InvokeAsA2A'].id" -o tsv)
 $mcpScope = (az ad sp show --id $a2amcp --query "oauth2PermissionScopes[?value=='MCS.InvokeAsMCP'].id" -o tsv)
+$dvScope  = (az ad sp show --id $dataverse --query "oauth2PermissionScopes[?value=='user_impersonation'].id" -o tsv)
 
 @"
 [
@@ -186,7 +205,8 @@ $mcpScope = (az ad sp show --id $a2amcp --query "oauth2PermissionScopes[?value==
   { "resourceAppId": "$a2amcp", "resourceAccess": [
       { "id": "$a2aScope", "type": "Scope" },
       { "id": "$mcpScope", "type": "Scope" }
-  ] }
+  ] },
+  { "resourceAppId": "$dataverse", "resourceAccess": [ { "id": "$dvScope", "type": "Scope" } ] }
 ]
 "@ | Out-File rra.json -Encoding utf8
 
@@ -206,7 +226,9 @@ az ad app permission admin-consent --id $app.appId   # requires admin rights; gr
 > registration manually in the Entra admin center (App registrations → New
 > registration → Authentication → add the Mobile/desktop platform, add
 > `http://localhost` as a redirect URI, and enable public client flows → API
-> permissions → add the delegated scopes above → grant admin consent).
+> permissions → add the delegated scopes above (including **Dynamics CRM** →
+> `user_impersonation`, found under APIs my organization uses) → grant admin
+> consent).
 
 #### A2A/MCP via a confidential client (fallback, not recommended)
 
