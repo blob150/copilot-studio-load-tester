@@ -253,6 +253,32 @@ class D2EClient:
                         tool_errors.append({"tool": label, **err})
         return total, tool_hist, knowledge, tool_errors[:10]
 
+    @staticmethod
+    def _error_detail(raw: str) -> str:
+        """Best-effort extraction of a short diagnostic snippet from an error
+        response body, so a bare "HTTP 403"/"HTTP 400" etc. doesn't hide the
+        actual reason (license/entitlement, environment access policy, DLP
+        block, ...) the gateway/API put in the body. Tries the common
+        {"error": {"code", "message"}} JSON shape first, falls back to a
+        truncated raw-text snippet when the body isn't JSON or doesn't match
+        that shape. Returns "" (not raised) on any parse failure -- this is
+        purely cosmetic extra detail, never worth failing the request over."""
+        if not raw:
+            return ""
+        try:
+            data = json.loads(raw)
+            err = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err, dict):
+                code = err.get("code", "")
+                msg = err.get("message", "")
+                detail = "; ".join(p for p in (code, msg) if p)
+                if detail:
+                    return f": {detail[:300]}"
+        except (json.JSONDecodeError, AttributeError):
+            pass
+        snippet = raw.strip()[:300]
+        return f": {snippet}" if snippet else ""
+
     def _post(self, url: str, token: str, body: dict | None) -> TurnResult:
         t0 = time.perf_counter()
         try:
@@ -272,7 +298,7 @@ class D2EClient:
                               raw=raw)
         if r.status_code >= 400:
             return TurnResult(False, r.status_code, latency, None,
-                              error=f"HTTP {r.status_code}", raw=raw)
+                              error=f"HTTP {r.status_code}{self._error_detail(raw)}", raw=raw)
         acts = self._parse_activities(raw, r.headers.get("Content-Type", ""))
         conv_id, texts, err, access_denied, error_code = self._extract(acts)
         tool_calls, tools, knowledge, tool_errors = self._extract_tools(acts)
